@@ -1,0 +1,7 @@
+*.swp
+*.root 
+*~
+.*.sw?
+*.txt
+*.xml
+*.status
