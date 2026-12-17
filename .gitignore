@@ -5,3 +5,5 @@
 *.txt
 *.xml
 *.status
+GenieToRoot/recreate
+RootToGenie/convert
