@@ -4,6 +4,7 @@
 .*.sw?
 *.txt
 *.xml
+!ForcedSample/EventGeneratorListAssembler.xml
 *.status
 GenieToRoot/recreate
 RootToGenie/convert
