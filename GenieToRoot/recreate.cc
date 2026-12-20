@@ -1,20 +1,24 @@
 //===========================================================================
-//This code converts .ghep.root file into normal ROOT format 
+//Convert the one-pass nuclear CC+NC GHEP output of force.cc to ROOT.
+//Sum prob once per selected event. For an incident ray, P(CC) = prob * ccFrac.
 //Usage: Make an executable file 'recreate' by typing 'make' in the terminal
 //and convert your ROOT file using ./recreate input.ghep.root output.root
 //===========================================================================
 
 #include <iostream>
-#include "/home/sejunkang/root/include/TFile.h"
-#include "/home/sejunkang/root/include/TTree.h"
-#include "/home/sejunkang/root/include/TSystem.h"
+#include <cmath>
+#include <memory>
+#include "TFile.h"
+#include "TTree.h"
+#include "TSystem.h"
 
 //GENIE Headers
-#include "/home/sejunkang/genie/src/Framework/EventGen/EventRecord.h"
-#include "/home/sejunkang/genie/src/Framework/GHEP/GHepParticle.h"
-#include "/home/sejunkang/genie/src/Framework/GHEP/GHepRecord.h"
-#include "/home/sejunkang/genie/src/Framework/Interaction/Interaction.h"
-#include "/home/sejunkang/genie/src/Framework/Ntuple/NtpMCEventRecord.h"
+#include "Framework/EventGen/EventRecord.h"
+#include "Framework/GHEP/GHepParticle.h"
+#include "Framework/GHEP/GHepRecord.h"
+#include "Framework/Interaction/Interaction.h"
+#include "Framework/Ntuple/NtpMCEventRecord.h"
+#include "Framework/Utils/RunOpt.h"
 
 int main(int argc, char** argv) {
     //Error message if not enough inputs are provided
@@ -32,6 +36,8 @@ int main(int argc, char** argv) {
     gSystem -> Load("libGFwNtp");
 
     genie::NtpMCEventRecord::Class();
+    genie::RunOpt::Instance() -> SetTuneName("G18_10a_02_11a");
+    genie::RunOpt::Instance() -> BuildTune();
 
     char* input = argv[1];
     char* output = argv[2];
@@ -51,10 +57,18 @@ int main(int argc, char** argv) {
     }
 
     genie::NtpMCEventRecord *mcrec = nullptr;
-    gtree -> SetBranchAddress("gmcrec", &mcrec);
+    Long64_t fluxEntry = -1;
+    double ccFrac = 0.;
+    if (gtree -> SetBranchAddress("gmcrec", &mcrec) < 0 ||
+        gtree -> SetBranchAddress("fluxEntry", &fluxEntry) < 0 ||
+        gtree -> SetBranchAddress("sandCCFrac", &ccFrac) < 0) {
+        std::cerr << "Expected a forced GHEP file from force.cc" << std::endl;
+        return 1;
+    }
 
     //Output root file
     TFile *outfile = TFile::Open(output, "RECREATE");
+    if (!outfile || outfile -> IsZombie()) return 1;
     TTree *outtree = new TTree("tree", "Neutrino Interaction Results");
 
     //----------------------------------------------------------------------------------
@@ -66,7 +80,7 @@ int main(int argc, char** argv) {
     //----------------------------------------------------------------------------------
     int eid;
     double prob;
-    double weight;
+    int lep_idx;    //Primary outgoing lepton in the particle arrays
     double xsec;
     
     //Boolean flags for bosonic processes
@@ -79,7 +93,7 @@ int main(int argc, char** argv) {
     //Informations of nucleons that neutrinos hit
     int Z, A, pdg_nuc, pdg_q;    //Z, A, PDG code of nucleon, PDG code of quark
     
-    //Event interaction vertex (m, ns)
+    //Event interaction vertex (m, s)
     double vtxx, vtxy, vtxz, vtxt;
 
     //Kinematics of neutrinos
@@ -111,7 +125,9 @@ int main(int argc, char** argv) {
     //----------------------------------------------------------------------------------
     outtree -> Branch("eid", &eid, "eid/I");
     outtree -> Branch("prob", &prob, "prob/D");
-    outtree -> Branch("weight", &weight, "weight/D");
+    outtree -> Branch("ccFrac", &ccFrac, "ccFrac/D");
+    outtree -> Branch("fluxEntry", &fluxEntry, "fluxEntry/L");
+    outtree -> Branch("lep_idx", &lep_idx, "lep_idx/I");
     outtree -> Branch("xsec", &xsec, "xsec/D");
 
     outtree -> Branch("isCC", &isCC, "isCC/I");
@@ -164,33 +180,46 @@ int main(int argc, char** argv) {
 
     //Save data in each branches
     Long64_t entNum = gtree -> GetEntries();
+    Long64_t previous = -1;
+    double sumMuon = 0.;
 
     for (Long64_t i = 0; i < entNum; i++) {
         infile -> cd();
-        gtree -> GetEntry(i);
-
-        if (!mcrec || !(mcrec -> event)) {
-            std::cerr << "Warning: Null event record at entry " << i << std::endl;
-            continue;
+        if (gtree -> GetEntry(i) <= 0 || !mcrec || !mcrec -> event || !mcrec -> event -> Summary()) {
+            std::cerr << "Invalid event at entry " << i << std::endl;
+            return 1;
         }
 
         genie::EventRecord *evRec = mcrec -> event;
         genie::Interaction *summary = evRec -> Summary();
 
-        if (!summary) {
-            std::cerr << "Warning: Null interaction summary at entry " << i << std::endl;
-            continue;
+        eid = (int) i;
+        lep_idx = evRec -> FinalStatePrimaryLeptonPosition();
+        if (lep_idx < 0 || lep_idx >= evRec -> GetEntries() || evRec -> GetEntries() > MaxIdx) {
+            std::cerr << "Invalid lepton index or particle count at entry " << i << std::endl;
+            return 1;
         }
 
-        eid = (int) i;
-	prob = evRec -> Probability();
-        weight = evRec -> Weight();
+        //GENIE 3.06.02 ForceInteraction stores the total optical depth in Probability().
+        const double tau = evRec -> Probability();
+        if (fluxEntry <= previous || !(ccFrac >= 0. && ccFrac <= 1.) ||
+            !std::isfinite(tau) || tau <= 0. || evRec -> Weight() != 1. - std::exp(-tau)) {
+            std::cerr << "Check flux order or forced probabilities at entry " << i << std::endl;
+            return 1;
+        }
+        previous = fluxEntry;
+        prob = -std::expm1(-tau);    //1 - exp(-tau), accurate for small tau
         xsec = evRec -> XSec();
 
         isCC = summary -> ProcInfo().IsWeakCC() ? 1 : 0;
         isNC = summary -> ProcInfo().IsWeakNC() ? 1 : 0;
         isEM = summary -> ProcInfo().IsEM() ? 1 : 0;
         isWeak = summary -> ProcInfo().IsWeak() ? 1 : 0;
+        if (isCC == isNC || (isCC && ccFrac == 0.) || (isNC && ccFrac == 1.) ||
+            summary -> ProcInfo().IsElectronScattering() || evRec -> IsUnphysical()) {
+            std::cerr << "Unexpected interaction at entry " << i << std::endl;
+            return 1;
+        }
 
         isQel = summary -> ProcInfo().IsQuasiElastic() ? 1 : 0;
         isRes = summary -> ProcInfo().IsResonant() ? 1 : 0;
@@ -208,11 +237,13 @@ int main(int argc, char** argv) {
             vtxx = evRec -> Vertex() -> X(); //m
             vtxy = evRec -> Vertex() -> Y(); //m
             vtxz = evRec -> Vertex() -> Z(); //m
-            vtxt = evRec -> Vertex() -> T(); //ns
+            vtxt = evRec -> Vertex() -> T(); //s
         }
         else vtxx = vtxy = vtxz = vtxt = -9999.0;
 
-        const TLorentzVector &p4_nu = *(summary -> InitState().GetProbeP4());
+        //Keep the original struck-nucleon frame. The caller owns GetProbeP4().
+        std::unique_ptr<TLorentzVector> probe(summary -> InitState().GetProbeP4());
+        const TLorentzVector &p4_nu = *probe;
         const TLorentzVector &p4_lepton = summary -> Kine().FSLeptonP4();
         TLorentzVector q = p4_nu - p4_lepton;
 
@@ -248,19 +279,20 @@ int main(int argc, char** argv) {
             vtxt_local[idx] = particle -> Vt();
 
             idx++;
-            if (idx >= MaxIdx) break;
         }
         n_part = idx;
 
         outfile -> cd();
-        outtree -> Fill();
+        if (isCC && std::abs(pdg[lep_idx]) == 13) sumMuon += prob;
+        if (outtree -> Fill() < 0) return 1;
         mcrec -> Clear();
     }
 
-    outfile -> Write();
+    if (outfile -> Write() <= 0) return 1;
     outfile -> Close();
     infile -> Close();
 
+    std::cout << "Expected primary CC muons (mu- and mu+) = " << sumMuon << std::endl;
     std::cout << "Successfully converted into " << output << std::endl;
     return 0;
 }

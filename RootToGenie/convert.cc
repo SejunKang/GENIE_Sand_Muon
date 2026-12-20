@@ -2,7 +2,7 @@
 //This code converts arbitrary ROOT file into 
 //format that GENIE can read.
 //Usage: Make an executable file 'convert' by typing 'make' in the terminal
-//and convert your ROOT file using ./convert input.root output.root
+//and convert your ROOT file using ./convert input.root type
 //===========================================================================
 
 #include <iostream>
@@ -18,27 +18,32 @@ using namespace genie::flux;
 int main(int argc, char** argv) {
     //Error message if not enough inputs are provided
     if (argc < 3) {
-        std::cout << "Usage: ./convert <input.root> <output.root>" << std::endl;
+        std::cout << "Usage: ./convert <input.root> <type>" << std::endl;
+	    std::cout << "type: total, target, dump" << std::endl;
         return 1;
     }
 
     char* input = argv[1];
-    char* output = argv[2];
+    char* type = argv[2];
 
     TFile *file = TFile::Open(input, "READ");
     TTree *tree = (TTree*) (file -> Get("tree"));
+    TTree *events = (TTree*) (file -> Get("events"));
 
     int pdg;
-    float px;
-    float py;
-    float pz;
-    float E;
-    float x;
-    float y;
-    float z;
-    float t;
+    char creVol[256];
+    double px;
+    double py;
+    double pz;
+    double E;
+    double x;
+    double y;
+    double z;
+    double t;
+    int pot;
 
     tree -> SetBranchAddress("pdg", &pdg);
+    tree -> SetBranchAddress("creVol", creVol);
     tree -> SetBranchAddress("px", &px);
     tree -> SetBranchAddress("py", &py);
     tree -> SetBranchAddress("pz", &pz);
@@ -47,8 +52,9 @@ int main(int argc, char** argv) {
     tree -> SetBranchAddress("y", &y);
     tree -> SetBranchAddress("z", &z);
     tree -> SetBranchAddress("t", &t);
+    events -> SetBranchAddress("pot", &pot);
 
-    TFile *outfile = TFile::Open(output, "RECREATE");
+    TFile *outfile = TFile::Open(Form("../gsimple_%s.root", type), "RECREATE");
     TTree *flux = new TTree("flux", "GENIE simple flux");
     TTree *meta = new TTree("meta", "GENIE meta data");
 
@@ -63,34 +69,105 @@ int main(int argc, char** argv) {
     for (Long64_t i = 0; i < entNum; i++) {
         tree -> GetEntry(i);
         entry -> Reset();
+	    if ((std::string) type == "total") {
+            //Weight set to 1
+            entry -> wgt = 1.0;
 
-        //Weight set to 1
-        entry -> wgt = 1.0;
+            //Position (m)
+            entry -> vtxx = x;
+            entry -> vtxy = y;
+            entry -> vtxz = z;
 
-        //Position (mm -> m)
-        entry -> vtxx = x / 1000.0;
-        entry -> vtxy = y / 1000.0;
-        entry -> vtxz = z / 1000.0;
+            //Time (ns -> s)
+            entry -> vtxt = t * 1e-9;
 
-        //Time (mm/c -> s)
-        entry -> vtxt = t * 0.001 / 299792458.0;
+            //Decay point (origin)
+        	entry -> dist = 0.0;
 
-        //Decay point (origin)
-        entry -> dist = 0.0;
+        	//4-Vector (GeV)
+        	entry -> px = px;
+        	entry -> py = py;
+        	entry -> pz = pz;
+        	entry -> E = E;
 
-        //4-Vector (GeV)
-        entry -> px = px;
-        entry -> py = py;
-        entry -> pz = pz;
-        entry -> E = E;
+        	//PDG code
+        	entry -> pdg = pdg;
 
-        //PDG code
-        entry -> pdg = pdg;
+        	//Not using metakey
+        	entry -> metakey = 0;
 
-        //Not using metakey
-        entry -> metakey = 0;
+        	flux -> Fill();
+        }
 
-        flux -> Fill();
+        if ((std::string) type == "target") {
+            if (creVol && (std::string) creVol == "target") {
+                //Weight set to 1
+                entry -> wgt = 1.0;
+
+                //Position (m)
+                entry -> vtxx = x;
+                entry -> vtxy = y;
+                entry -> vtxz = z;
+
+                //Time (ns -> s)
+                entry -> vtxt = t * 1e-9;
+
+                //Decay point (origin)
+        	    entry -> dist = 0.0;
+
+        	    //4-Vector (GeV)
+        	    entry -> px = px;
+        	    entry -> py = py;
+        	    entry -> pz = pz;
+        	    entry -> E = E;
+
+        	    //PDG code
+        	    entry -> pdg = pdg;
+
+        	    //Not using metakey
+        	    entry -> metakey = 0;
+
+        	    flux -> Fill();
+            }
+        }
+
+        if ((std::string) type == "dump") {
+            if (creVol && (std::string) creVol == "dump") {
+                //Weight set to 1
+                entry -> wgt = 1.0;
+
+                //Position (m)
+                entry -> vtxx = x;
+                entry -> vtxy = y;
+                entry -> vtxz = z;
+
+                //Time (ns -> s)
+                entry -> vtxt = t * 1e-9;
+
+                //Decay point (origin)
+        	    entry -> dist = 0.0;
+
+        	    //4-Vector (GeV)
+        	    entry -> px = px;
+        	    entry -> py = py;
+        	    entry -> pz = pz;
+        	    entry -> E = E;
+
+        	    //PDG code
+        	    entry -> pdg = pdg;
+
+        	    //Not using metakey
+        	    entry -> metakey = 0;
+
+        	    flux -> Fill();
+            }
+        }
+	}
+
+    Long64_t POT = 0;
+    for (int i = 0; i < events -> GetEntries(); i++) {
+        events -> GetEntry(i);
+        POT += pot;
     }
 
     //Fill meta
@@ -100,8 +177,8 @@ int main(int argc, char** argv) {
     double max_E = tree -> GetMaximum("E");
     meta_entry -> maxEnergy = max_E;
 
-    //Proton collisions
-    meta_entry -> protons  = 1.0e8;
+    //Number of Proton collisions
+    meta_entry -> protons = POT;
 
     //PDG codes
     meta_entry -> pdglist.push_back(12);
@@ -137,6 +214,6 @@ int main(int argc, char** argv) {
     delete entry;
     delete meta_entry;
 
-    std::cout << "Successfully converted into " << output << std::endl;
+    std::cout << "Successfully converted into gsimple_" << type << ".root" << std::endl;
     return 0;
 }

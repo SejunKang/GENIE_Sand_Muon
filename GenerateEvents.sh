@@ -14,33 +14,31 @@
 #seed: random seed number
 #--------------------------------------------------------
 
-TOTAL_EVENTS=100000
 N_CORES=2
-EVENTS_PER_JOB=$((TOTAL_EVENTS / N_CORES))
 
-echo "Total Events: $TOTAL_EVENTS across $N_CORES cores ($EVENTS_PER_JOB events/core)"
-
-#Remove unnecessary info log
 export GSMSGMODE=notice
+
+BIN="/home/sejunkang/nuSim/ForcedSample"
+export GXMLPATH="$BIN/${GXMLPATH:+:$GXMLPATH}"
+
+IN_FILE="gsimple_${1}.root"
 
 for i in $(seq 1 $N_CORES)
 do
-	SEED=$((10000 + i))
-    	LOG_FILE="logs/log_${i}.txt"
-    	OUT_FILE="GenieToRoot/output_${i}"
+    SEED=$((10000 + i))
+    RANK=$((i - 1))
+    LOG_FILE="logs/log_${i}.txt"
+    OUT_FILE="GenieToRoot/output_${i}.ghep.root"
 
-	gevgen_fnal \
-  		-f /home/sejunkang/nuSim/gsimple.root,flux \
-  		-g /home/sejunkang/nuSim/SandVolume.gdml \
-  		-t WorldLog \
-  		-L cm \
-  		--cross-sections /home/sejunkang/nuSim/XSection/spline_G1810a0211a.xml \
-  		-n $EVENTS_PER_JOB \
-  		-o $OUT_FILE \
-  		--tune G18_10a_02_11a \
-  		--seed $SEED \
-  		> $LOG_FILE \
-		&
+    "$BIN/force" \
+        /home/sejunkang/nuSim/"$IN_FILE" \
+        /home/sejunkang/nuSim/SandVolume.gdml \
+        /home/sejunkang/nuSim/XSection/spline_G1810a0211a.xml \
+        "$OUT_FILE" \
+        "$RANK" \
+        "$N_CORES" \
+        "$SEED" \
+        > "$LOG_FILE" 2>&1 &
 done
 
 wait
