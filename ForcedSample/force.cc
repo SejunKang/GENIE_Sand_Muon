@@ -1,14 +1,3 @@
-// GENIE R-3_06_02. Use one mixed nuclear CC+NC draw per incident GSimple ray.
-// Diagnostic copy. Same arguments as force. Optional final arguments:
-//   firstEntry [count]   (rank 0 of 1 only, count defaults to 1)
-// --check prints the first eight rows and their nonzero channel cross sections.
-// Generation adds a forceAudit tree, one row per ray intersecting SandLog.
-// status: 0 generated, 1 below input cut, 2 zero total, 3 no selectable
-// channel on a positive-rate target, 4 GenerateEvent returned null,
-// 5 below the total spline's range. NaN means unavailable, never zero-filled.
-// modelP = -expm1(-tau) is the pre-generation inclusive CC+NC estimate.
-// It is NOT an event weight for the successfully generated subset.
-// A restricted entry range starts a new RNG sequence, not a replay of a job.
 #include "Framework/Algorithm/AlgConfigPool.h"
 #include "Framework/Conventions/Constants.h"
 #include "Framework/Conventions/Units.h"
@@ -34,6 +23,7 @@
 #include <TGeoVolume.h>
 #include <TTree.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -41,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -52,8 +43,94 @@ constexpr char listName[] = "SandCCNC";
 constexpr int sumKnots = 100;    // GMCJDriver default
 constexpr double eMin = 0.01;    // Original analysis cut in GeV, not a reaction threshold
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+constexpr auto progressPeriod = std::chrono::seconds(10);
+
+std::string durationText(double seconds) {
+    if (!std::isfinite(seconds) || seconds<0. || seconds>=9.e18) return "--:--:--";
+    const auto s=static_cast<long long>(seconds);
+    std::ostringstream text;
+    text<<std::setfill('0')<<std::setw(2)<<s/3600<<':'
+        <<std::setw(2)<<(s/60)%60<<':'<<std::setw(2)<<s%60;
+    return text.str();
+}
+
+// Isolate diagnostics from changes to the stream format made by GENIE.
+std::string probabilityText(long double value) {
+    std::ostringstream text;
+    text<<std::scientific<<std::setprecision(12)<<value;
+    return text.str();
+}
+
 void require(bool ok, const std::string& msg) {
     if (!ok) throw std::runtime_error(msg);
+}
+
+int parsePdg(const std::string& value) {
+    for (int code : {12,-12,14,-14,16,-16})
+        if (value==std::to_string(code)) return code;
+    throw std::runtime_error("Expected a signed neutrino PDG code (12, -12, 14, -14, 16 or -16)");
+}
+
+// No tune, geometry, cross-section or interaction generation is needed here.
+// Stop reading as soon as the requested number of input rays has been found.
+void selectInput(int argc, char** argv, Long64_t& i) {
+    require(argc==6 || (argc==7 && std::string(argv[6])=="--g4-window"),
+            "Usage: force --select flux.root PDG COUNT indices.txt [--g4-window]");
+    const int code=parsePdg(argv[3]);
+    const std::string countText=argv[4];
+    std::size_t used=0;
+    const Long64_t count=std::stoll(countText,&used);
+    require(used==countText.size() && count>0,"Invalid input count");
+    const bool g4Window=argc==7;
+    require(!g4Window || code==14,"NuBiasRootIO.hh accepts only PDG 14");
+    require(access(argv[5],F_OK)!=0,"Index file already exists");
+    genie::flux::GSimpleNtpEntry row;
+    auto* entry=&row;
+    TFile input(argv[2],"READ");
+    auto* rays=input.Get<TTree>("flux");
+    require(rays && rays->GetEntries()>0,"Missing or empty flux tree");
+    require(rays->SetBranchAddress("entry",&entry)>=0,"Expected GSimple flux.entry");
+    const Long64_t n=rays->GetEntries();
+    std::vector<Long64_t> selected;
+    Long64_t inPrefix=0;
+    for (i=0; i<n && static_cast<Long64_t>(selected.size())<count; ++i) {
+        require(rays->GetEntry(i)>0 && entry,"Cannot read GSimple entry");
+        if (entry->pdg!=code) continue;
+        require(std::isfinite(entry->E) && entry->E>0.,"Invalid neutrino energy");
+        if (g4Window && (entry->E<0.200 || entry->E>129.966)) continue; // GeV
+        if (i<count) ++inPrefix;
+        selected.push_back(i);
+    }
+    rays->ResetBranchAddresses();
+    i=-1;
+    require(static_cast<Long64_t>(selected.size())==count,
+            "Only "+std::to_string(selected.size())+" input rays match, requested "+countText);
+    std::ofstream list(argv[5]);
+    require(bool(list),"Cannot create index file");
+    for (Long64_t index : selected) list<<index<<'\n';
+    list.close();
+    require(bool(list),"Cannot save index file");
+    std::cout<<"[selection] pdg="<<code<<" selected="<<count
+             <<" g4Window="<<g4Window<<" matchingInFirst"<<count<<"="<<inPrefix
+             <<" firstFluxEntry="<<selected.front()<<" lastFluxEntry="<<selected.back()
+             <<" sourceEntriesExamined="<<selected.back()+1<<std::endl;
+}
+
+std::vector<Long64_t> readIndices(const char* file, Long64_t sourceSize) {
+    std::ifstream in(file);
+    require(bool(in),"Cannot open index file");
+    std::vector<Long64_t> indices;
+    std::string line;
+    while (std::getline(in,line)) {
+        std::size_t used=0;
+        const Long64_t index=std::stoll(line,&used);
+        require(used==line.size() && index>=0 && index<sourceSize &&
+                (indices.empty() || index>indices.back()),
+                "Expected strictly increasing, valid source indices");
+        indices.push_back(index);
+    }
+    require(in.eof() && !in.bad() && !indices.empty(),"Empty or unreadable index file");
+    return indices;
 }
 
 // Keep GENIE's own GDML navigation and vertex sampler. Restrict its target
@@ -196,8 +273,9 @@ class Beam : public GFluxI {
     long index = -1;
     bool ready = false;
 public:
-    explicit Beam(double limit) : maxEnergy(limit) {
-        for (int id : {12,-12,14,-14,16,-16}) codes.push_back(id);
+    explicit Beam(double limit, int onlyPdg=0) : maxEnergy(limit) {
+        for (int id : {12,-12,14,-14,16,-16})
+            if (!onlyPdg || id==onlyPdg) codes.push_back(id);
     }
     void load(long i, const flux::GSimpleNtpEntry& nu) {
         index = i;
@@ -229,8 +307,18 @@ int main(int argc, char** argv)
 {
     Long64_t i = -1;
     try {
-        require(argc>=8 && argc<=10, "Usage: force_diag gsimple.root SandVolume.gdml splines.xml "
-                         "out.ghep.root|--check rank nranks seed [firstEntry [count]]");
+        if (argc>1 && std::string(argv[1])=="--select") {
+            selectInput(argc,argv,i);
+            return 0;
+        }
+        const bool filter=argc>=10 && std::string(argv[argc-2])=="-p";
+        const int nargs=argc-(filter ? 2 : 0);
+        const bool indexed=nargs>8 && std::string(argv[8])=="--indices";
+        require(indexed ? (!filter && nargs==11) : (nargs>=8 && nargs<=10),
+                "Usage: force gsimple.root SandVolume.gdml splines.xml "
+                "out.ghep.root|--check rank nranks seed [firstEntry [count]] [-p PDG]");
+        require(std::string(argv[argc-1])!="-p","Missing PDG code after -p");
+        const int onlyPdg=filter ? parsePdg(argv[argc-1]) : (indexed ? parsePdg(argv[9]) : 0);
         const bool check = std::string(argv[4])=="--check";
         const int rank=std::stoi(argv[5]), ranks=std::stoi(argv[6]);
         const long seed=std::stol(argv[7]);
@@ -260,18 +348,48 @@ int main(int argc, char** argv)
         if (!(eMax>0.)) eMax=rays->GetMaximum("E");
         require(eMax>0. && std::isfinite(eMax), "Missing maximum flux energy");
         // A small margin keeps the highest-energy ray inside the sum spline.
-        Beam beam(std::max(0.1,eMax*1.00001));
+        Beam beam(std::max(0.1,eMax*1.00001),onlyPdg);
         require(rays->SetBranchAddress("entry",&entry)>=0,"Expected GSimple flux.entry");
-        const Long64_t n=rays->GetEntries();
-        const auto boundary=[&](int k) { return n/ranks*k + std::min<Long64_t>(k,n%ranks); };
-        Long64_t first=boundary(rank), end=boundary(rank+1);
-        if (argc>8) {
+        const Long64_t sourceSize=rays->GetEntries();
+        const bool explicitRange=!indexed && nargs>8;
+        Long64_t first=0, end=sourceSize;
+        if (explicitRange) {
             require(ranks==1,"An explicit entry range requires rank 0 of 1");
             first=std::stoll(argv[8]);
-            const Long64_t count=argc==10 ? std::stoll(argv[9]) : 1;
-            require(first>=0 && first<n && count>0 && count<=n-first,"Invalid entry range");
+            const Long64_t count=nargs==10 ? std::stoll(argv[9]) : 1;
+            require(first>=0 && first<sourceSize && count>0 && count<=sourceSize-first,
+                    "Invalid entry range");
             end=first+count;
         }
+        const Long64_t offset=first;
+        std::vector<Long64_t> indices;
+        if (indexed) indices=readIndices(argv[10],sourceSize);
+        if (filter) {
+            // Count matches in file order. Keep only this worker's requested
+            // slice and stop scanning as soon as its last match is found.
+            Long64_t matched=0;
+            for (i=0; i<sourceSize && matched<end; ++i) {
+                require(rays->GetEntry(i)>0 && entry,"Cannot read GSimple entry");
+                if (entry->pdg!=onlyPdg) continue;
+                if (matched>=first) indices.push_back(i);
+                ++matched;
+            }
+            i=-1;
+            require(matched>0 && (!explicitRange || matched==end),
+                    "Only "+std::to_string(matched)+" input rays with PDG "+std::to_string(onlyPdg)
+                    +(explicitRange ? ", needed "+std::to_string(end) : ""));
+        }
+        if (!explicitRange) {
+            const Long64_t n=onlyPdg ? static_cast<Long64_t>(indices.size()) : sourceSize;
+            const auto boundary=[&](int k) { return n/ranks*k + std::min<Long64_t>(k,n%ranks); };
+            first=boundary(rank);
+            end=boundary(rank+1);
+        }
+        const auto sourceIndex=[&](Long64_t pos) { return onlyPdg ? indices.at(pos-offset) : pos; };
+        if (filter && first<end)
+            std::cout<<"[selection] pdg="<<onlyPdg<<" matches=["<<first<<", "<<end
+                     <<") firstFluxEntry="<<sourceIndex(first)<<" lastFluxEntry="<<sourceIndex(end-1)
+                     <<std::endl;
         Sand sand(argv[2]);
         Tables rates;
         for (int nu : beam.FluxParticles())
@@ -293,7 +411,8 @@ int main(int argc, char** argv)
         Long64_t& accepted=counts[Generated];
         int pdg=0, status=0;
         double energy=0., modelP=missing, ccFrac=missing;
-        long double nullP=0., totalP=0.;
+        long double nullP=0., totalP=0., expectedFirstDrawCC=0.;
+        Long64_t pos=first;
         std::unique_ptr<genie::NtpWriter> out;
         std::unique_ptr<TTree> audit;
         if (!check) {
@@ -315,27 +434,57 @@ int main(int argc, char** argv)
                     audit->Branch("sandCCFrac",&ccFrac,"sandCCFrac/D"),"Cannot attach audit branches");
         }
 
+        using Clock=std::chrono::steady_clock;
+        const auto start=Clock::now();
+        auto nextReport=start;
+        const Long64_t assigned=end-first;
+        const auto progress=[&](Long64_t done, bool finished) {
+            const auto now=Clock::now();
+            if (!finished && now<nextReport) return;
+            nextReport=now+progressPeriod;
+            const double elapsed=std::chrono::duration<double>(now-start).count();
+            const double speed=elapsed>0. ? done/elapsed : 0.;
+            const double eta=finished ? 0. : (speed>0. ? (assigned-done)/speed : missing);
+            const double pct=finished ? 100. : std::min(99.99,100.*done/assigned);
+            std::ostringstream line;
+            line<<"[progress] rank="<<rank<<" ranks="<<ranks
+                <<" input="<<done<<'/'<<assigned
+                <<" ("<<std::fixed<<std::setprecision(2)<<pct<<"%)"
+                <<(check ? " eligible=" : " generated=")<<accepted
+                <<" nullEvent="<<counts[NullEvent]
+                <<" skipped="<<done-accepted-counts[NullEvent]
+                <<" rate="<<speed<<"/s elapsed="<<durationText(elapsed)
+                <<" ETA="<<durationText(eta);
+            if (finished) line<<(check ? " check-complete" : " saved");
+            else line<<" nextEntry="<<sourceIndex(first+done);
+            std::cerr<<line.str()<<std::endl;
+        };
+
         const auto record=[&](RayStatus code) {
             status=static_cast<int>(code);
             if (audit) require(audit->Fill()>=0,"Cannot write audit row");
             if (std::isfinite(modelP)) totalP+=modelP;
             if (code==NullEvent) nullP+=modelP;
-            if ((check && i-first<8) || (code>=NoChannel && counts[code]<8)) {
+            if ((check && pos-first<8) || (code>=NoChannel && counts[code]<8)) {
                 std::cout<<std::setprecision(12)<<"fluxEntry="<<i<<" pdg="<<pdg
                          <<" EGeV="<<energy<<" status="<<status
-                         <<(check && code==Generated ? " (eligible only)" : "")<<" modelP="<<modelP
-                         <<" sandCCFrac="<<ccFrac<<std::endl;
+                         <<(check && code==Generated ? " (eligible only)" : "")<<" modelP="<<probabilityText(modelP)
+                         <<" sandCCFrac="<<probabilityText(ccFrac)<<std::endl;
             }
             ++counts[code];
         };
-        for (i=first; i<end; ++i) {
+        for (pos=first; pos<end; ++pos) {
+            // pos is the selected ordinal; GHEP and the audit always store i.
+            i=sourceIndex(pos);
+            progress(pos-first,false);
             require(rays->GetEntry(i)>0 && entry,"Cannot read GSimple entry");
+            require(!onlyPdg || entry->pdg==onlyPdg,"PDG mismatch in selected input");
             beam.load(i,*entry);
             pdg=entry->pdg;
             energy=entry->E;
             modelP=ccFrac=missing;
-            const bool trace=check && i-first<8;
-            if (trace) std::cout<<std::setprecision(12)<<"Checking fluxEntry="<<i
+            const bool trace=check && pos-first<8;
+            if (trace) std::cout<<std::defaultfloat<<std::setprecision(12)<<"Checking fluxEntry="<<i
                                 <<" pdg="<<pdg<<" EGeV="<<energy<<'\n';
             const auto& column=sand.ComputePathLengths(beam.Position(),beam.Momentum());
             if (column.AreAllZero()) {
@@ -351,6 +500,9 @@ int main(int argc, char** argv)
             ccFrac=result.ccFrac;
             if (std::isnan(ccFrac)) { record(NoChannel); continue; }
             require(ccFrac>=0. && ccFrac<=1.,"Invalid CC fraction");
+            // Conditional CC draws in a forced sample, before regeneration or failures.
+            // This is not a flux-weighted prediction of the physical interaction yield.
+            expectedFirstDrawCC+=ccFrac;
             if (!check) {
                 std::unique_ptr<genie::EventRecord> ev(job.GenerateEvent());
                 if (!ev) { record(NullEvent); continue; }
@@ -382,12 +534,15 @@ int main(int argc, char** argv)
             out->Save();
         }
         rays->ResetBranchAddresses();
+        progress(assigned,true);
         std::cout<<std::setprecision(12)<<"Entries ["<<first<<", "<<end<<")  missed="<<misses
                  <<" belowCut="<<counts[BelowCut]<<" zeroRate="<<counts[ZeroRate]
                  <<" noChannel="<<counts[NoChannel]<<" belowSumRange="<<counts[BelowRange]
                  <<(check?" eligible=":" generated=")<<accepted
-                 <<" sumModelP_evaluated="<<totalP;
-        if (!check) std::cout<<" nullEvent="<<counts[NullEvent]<<" sumModelP_null="<<nullP;
+                 <<" sumModelP_evaluated="<<probabilityText(totalP);
+        if (onlyPdg) std::cout<<" range=selected pdg="<<onlyPdg
+                              <<" expectedFirstDrawCC="<<probabilityText(expectedFirstDrawCC);
+        if (!check) std::cout<<" nullEvent="<<counts[NullEvent]<<" sumModelP_null="<<probabilityText(nullP);
         std::cout<<std::endl;
         if (counts[NullEvent] || counts[NoChannel] || counts[BelowRange])
             std::cerr<<"WARNING: incomplete event sample. Review the diagnostic counts before analysis.\n";

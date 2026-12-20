@@ -14,6 +14,12 @@
 #seed: random seed number
 #--------------------------------------------------------
 
+#Exceptions
+if [[ "$1" != "target" && "$1" != "dump" && "$1" != "total" ]]; then
+    echo "Usage: ./GenerateEvents.sh target/dump/total"
+    exit 1
+fi
+
 N_CORES=2
 N_ENTRIES=10000
 
@@ -33,7 +39,7 @@ do
     COUNT=$((END - FIRST))
 
     LOG_FILE="logs/log_${i}.txt"
-    OUT_FILE="GenieToRoot/output_${i}.ghep.root"
+    OUT_FILE="GenieToRoot/output_${1}_${i}.ghep.root"
 
     "$BIN/force" \
         /home/sejunkang/nuSim/"$IN_FILE" \
@@ -45,16 +51,17 @@ do
         "$SEED" \
         "$FIRST" \
         "$COUNT" \
+        #-p 14 \    #Select neutrino flavor (default = all)
         > "$LOG_FILE" 2>&1 &
 done
 
 wait
 
 if (( N_CORES == 1 )); then
-    mv -f GenieToRoot/output_1.ghep.root GenieToRoot/output.ghep.root || exit 1
+    mv -f GenieToRoot/output_${1}_1.ghep.root GenieToRoot/output_${1}.ghep.root || exit 1
 else
-    hadd -f GenieToRoot/output.ghep.root GenieToRoot/output_[0-9]*.ghep.root || exit 1
-    rm -- GenieToRoot/output_[0-9]*.ghep.root
+    hadd -f GenieToRoot/output_${1}.ghep.root GenieToRoot/output_${1}_[0-9]*.ghep.root || exit 1
+    rm -- GenieToRoot/output_${1}_[0-9]*.ghep.root
 fi
 
 echo "Simulation Done"

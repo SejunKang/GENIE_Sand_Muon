@@ -19,12 +19,16 @@ int main(int argc, char** argv) {
     //Error message if not enough inputs are provided
     if (argc < 3) {
         std::cout << "Usage: ./convert <input.root> <type>" << std::endl;
-	    std::cout << "type: total, target, dump" << std::endl;
         return 1;
     }
 
     char* input = argv[1];
     char* type = argv[2];
+
+    if ((std::string) type != "total" && (std::string) type != "target" && (std::string) type != "dump") {
+        std::cout << "Options: total, target, dump" << std::endl;
+        return 1;
+    }
 
     TFile *file = TFile::Open(input, "READ");
     TTree *tree = (TTree*) (file -> Get("tree"));
@@ -100,7 +104,7 @@ int main(int argc, char** argv) {
         }
 
         if ((std::string) type == "target") {
-            if (creVol && (std::string) creVol == "target") {
+            if (creVol && (std::string) creVol == "GraphiteLog") {
                 //Weight set to 1
                 entry -> wgt = 1.0;
 
@@ -132,7 +136,7 @@ int main(int argc, char** argv) {
         }
 
         if ((std::string) type == "dump") {
-            if (creVol && (std::string) creVol == "dump") {
+            if (creVol && (std::string) creVol == "DumpLog") {
                 //Weight set to 1
                 entry -> wgt = 1.0;
 
