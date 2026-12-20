@@ -7,3 +7,4 @@
 *.status
 GenieToRoot/recreate
 RootToGenie/convert
+ForcedSample/force
