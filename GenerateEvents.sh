@@ -15,6 +15,7 @@
 #--------------------------------------------------------
 
 N_CORES=2
+N_ENTRIES=10000
 
 export GSMSGMODE=notice
 
@@ -27,6 +28,10 @@ for i in $(seq 1 $N_CORES)
 do
     SEED=$((10000 + i))
     RANK=$((i - 1))
+    FIRST=$((N_ENTRIES * RANK / N_CORES))
+    END=$((N_ENTRIES * (RANK + 1) / N_CORES))
+    COUNT=$((END - FIRST))
+
     LOG_FILE="logs/log_${i}.txt"
     OUT_FILE="GenieToRoot/output_${i}.ghep.root"
 
@@ -35,14 +40,21 @@ do
         /home/sejunkang/nuSim/SandVolume.gdml \
         /home/sejunkang/nuSim/XSection/spline_G1810a0211a.xml \
         "$OUT_FILE" \
-        "$RANK" \
-        "$N_CORES" \
+        0 \
+        1 \
         "$SEED" \
+        "$FIRST" \
+        "$COUNT" \
         > "$LOG_FILE" 2>&1 &
 done
 
 wait
 
-hadd -f GenieToRoot/output.ghep.root GenieToRoot/*.ghep.root
-rm -r GenieToRoot/output_*
+if (( N_CORES == 1 )); then
+    mv -f GenieToRoot/output_1.ghep.root GenieToRoot/output.ghep.root || exit 1
+else
+    hadd -f GenieToRoot/output.ghep.root GenieToRoot/output_[0-9]*.ghep.root || exit 1
+    rm -- GenieToRoot/output_[0-9]*.ghep.root
+fi
+
 echo "Simulation Done"
