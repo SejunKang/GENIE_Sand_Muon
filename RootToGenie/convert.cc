@@ -17,18 +17,12 @@ using namespace genie::flux;
 
 int main(int argc, char** argv) {
     //Error message if not enough inputs are provided
-    if (argc < 3) {
-        std::cout << "Usage: ./convert <input.root> <type>" << std::endl;
+    if (argc < 2) {
+        std::cout << "Usage: ./convert <input.root>" << std::endl;
         return 1;
     }
 
     char* input = argv[1];
-    char* type = argv[2];
-
-    if ((std::string) type != "total" && (std::string) type != "target" && (std::string) type != "dump") {
-        std::cout << "Options: total, target, dump" << std::endl;
-        return 1;
-    }
 
     TFile *file = TFile::Open(input, "READ");
     TTree *tree = (TTree*) (file -> Get("tree"));
@@ -58,115 +52,56 @@ int main(int argc, char** argv) {
     tree -> SetBranchAddress("t", &t);
     events -> SetBranchAddress("pot", &pot);
 
-    TFile *outfile = TFile::Open(Form("../gsimple_%s.root", type), "RECREATE");
+    TFile *outfile = TFile::Open("../gsimple.root", "RECREATE");
     TTree *flux = new TTree("flux", "GENIE simple flux");
     TTree *meta = new TTree("meta", "GENIE meta data");
 
     GSimpleNtpEntry *entry = new GSimpleNtpEntry;
     GSimpleNtpMeta *meta_entry = new GSimpleNtpMeta;
 
+    bool isDump = false;
+
     flux -> Branch("entry", &entry);
+    flux -> Branch("isDump", &isDump, "isDump/O");
     meta -> Branch("meta", &meta_entry);
 
     //Fill flux
     Long64_t entNum = tree -> GetEntries();
+
     for (Long64_t i = 0; i < entNum; i++) {
         tree -> GetEntry(i);
         entry -> Reset();
-	    if ((std::string) type == "total") {
-            //Weight set to 1
-            entry -> wgt = 1.0;
 
-            //Position (m)
-            entry -> vtxx = x;
-            entry -> vtxy = y;
-            entry -> vtxz = z;
+        isDump = ((std::string) creVol == "DumpLog" || (std::string) creVol == "DumpIronInsideLog" || (std::string) creVol == "DumpIronOutsideLog");
 
-            //Time (ns -> s)
-            entry -> vtxt = t * 1e-9;
+        //Weight set to 1
+        entry -> wgt = 1.0;
 
-            //Decay point (origin)
-        	entry -> dist = 0.0;
+        //Position (m)
+        entry -> vtxx = x;
+        entry -> vtxy = y;
+        entry -> vtxz = z;
 
-        	//4-Vector (GeV)
-        	entry -> px = px;
-        	entry -> py = py;
-        	entry -> pz = pz;
-        	entry -> E = E;
+        //Time (ns -> s)
+        entry -> vtxt = t*1e-9;
 
-        	//PDG code
-        	entry -> pdg = pdg;
+        //Decay point (origin)
+        entry -> dist = 0.0;
 
-        	//Not using metakey
-        	entry -> metakey = 0;
+        //4-Vector (GeV)
+        entry -> px = px;
+        entry -> py = py;
+        entry -> pz = pz;
+        entry -> E = E;
 
-        	flux -> Fill();
-        }
+        //PDG code
+        entry -> pdg = pdg;
 
-        if ((std::string) type == "target") {
-            if (creVol && (std::string) creVol == "GraphiteLog") {
-                //Weight set to 1
-                entry -> wgt = 1.0;
+        //Not using metakey
+        entry -> metakey = 0;
 
-                //Position (m)
-                entry -> vtxx = x;
-                entry -> vtxy = y;
-                entry -> vtxz = z;
-
-                //Time (ns -> s)
-                entry -> vtxt = t * 1e-9;
-
-                //Decay point (origin)
-        	    entry -> dist = 0.0;
-
-        	    //4-Vector (GeV)
-        	    entry -> px = px;
-        	    entry -> py = py;
-        	    entry -> pz = pz;
-        	    entry -> E = E;
-
-        	    //PDG code
-        	    entry -> pdg = pdg;
-
-        	    //Not using metakey
-        	    entry -> metakey = 0;
-
-        	    flux -> Fill();
-            }
-        }
-
-        if ((std::string) type == "dump") {
-            if (creVol && (std::string) creVol == "DumpLog") {
-                //Weight set to 1
-                entry -> wgt = 1.0;
-
-                //Position (m)
-                entry -> vtxx = x;
-                entry -> vtxy = y;
-                entry -> vtxz = z;
-
-                //Time (ns -> s)
-                entry -> vtxt = t * 1e-9;
-
-                //Decay point (origin)
-        	    entry -> dist = 0.0;
-
-        	    //4-Vector (GeV)
-        	    entry -> px = px;
-        	    entry -> py = py;
-        	    entry -> pz = pz;
-        	    entry -> E = E;
-
-        	    //PDG code
-        	    entry -> pdg = pdg;
-
-        	    //Not using metakey
-        	    entry -> metakey = 0;
-
-        	    flux -> Fill();
-            }
-        }
-	}
+        flux -> Fill();
+    }
 
     Long64_t POT = 0;
     for (int i = 0; i < events -> GetEntries(); i++) {
@@ -218,6 +153,6 @@ int main(int argc, char** argv) {
     delete entry;
     delete meta_entry;
 
-    std::cout << "Successfully converted into gsimple_" << type << ".root" << std::endl;
+    std::cout << "Successfully converted into gsimple.root" << std::endl;
     return 0;
 }

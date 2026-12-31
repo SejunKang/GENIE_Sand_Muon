@@ -14,54 +14,46 @@
 #seed: random seed number
 #--------------------------------------------------------
 
-#Exceptions
-if [[ "$1" != "target" && "$1" != "dump" && "$1" != "total" ]]; then
-    echo "Usage: ./GenerateEvents.sh target/dump/total"
-    exit 1
-fi
-
 N_CORES=2
-N_ENTRIES=10000
 
 export GSMSGMODE=notice
 
 BIN="/home/sejunkang/nuSim/ForcedSample"
 export GXMLPATH="$BIN/${GXMLPATH:+:$GXMLPATH}"
 
-IN_FILE="gsimple_${1}.root"
+IN_FILE="gsimple.root"
+
+PDG_OPT=(
+    -p 14    # Select neutrino flavor (default = all)
+)
 
 for i in $(seq 1 $N_CORES)
 do
     SEED=$((10000 + i))
     RANK=$((i - 1))
-    FIRST=$((N_ENTRIES * RANK / N_CORES))
-    END=$((N_ENTRIES * (RANK + 1) / N_CORES))
-    COUNT=$((END - FIRST))
 
     LOG_FILE="logs/log_${i}.txt"
-    OUT_FILE="GenieToRoot/output_${1}_${i}.ghep.root"
+    OUT_FILE="GenieToRoot/output_${i}.ghep.root"
 
     "$BIN/force" \
         /home/sejunkang/nuSim/"$IN_FILE" \
         /home/sejunkang/nuSim/SandVolume.gdml \
         /home/sejunkang/nuSim/XSection/spline_G1810a0211a.xml \
         "$OUT_FILE" \
-        0 \
-        1 \
+        "$RANK" \
+        "$N_CORES" \
         "$SEED" \
-        "$FIRST" \
-        "$COUNT" \
-        #-p 14 \    #Select neutrino flavor (default = all)
+        "${PDG_OPT[@]}" \
         > "$LOG_FILE" 2>&1 &
 done
 
 wait
 
 if (( N_CORES == 1 )); then
-    mv -f GenieToRoot/output_${1}_1.ghep.root GenieToRoot/output_${1}.ghep.root || exit 1
+    mv -f GenieToRoot/output_1.ghep.root GenieToRoot/output.ghep.root || exit 1
 else
-    hadd -f GenieToRoot/output_${1}.ghep.root GenieToRoot/output_${1}_[0-9]*.ghep.root || exit 1
-    rm -- GenieToRoot/output_${1}_[0-9]*.ghep.root
+    hadd -f GenieToRoot/output.ghep.root GenieToRoot/output_[0-9]*.ghep.root || exit 1
+    rm -- GenieToRoot/output_[0-9]*.ghep.root
 fi
 
 echo "Simulation Done"

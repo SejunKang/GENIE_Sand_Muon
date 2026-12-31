@@ -2,15 +2,18 @@
 //Convert the one-pass nuclear CC+NC GHEP output of force.cc to ROOT.
 //Sum prob once per selected event. For an incident ray, P(CC) = prob * ccFrac.
 //Usage: Make an executable file 'recreate' by typing 'make' in the terminal
-//and convert your ROOT file using ./recreate input.ghep.root output.root
+//and convert using ./recreate input.ghep.root output.root [gsimple_total.root]
+//Use the same GSimple file (same flux entry order) that was passed to force.
 //===========================================================================
 
 #include <iostream>
 #include <cmath>
 #include <memory>
+#include "TBranch.h"
 #include "TFile.h"
 #include "TTree.h"
 #include "TSystem.h"
+#include "TLeaf.h"
 
 //GENIE Headers
 #include "Framework/EventGen/EventRecord.h"
@@ -21,9 +24,8 @@
 #include "Framework/Utils/RunOpt.h"
 
 int main(int argc, char** argv) {
-    //Error message if not enough inputs are provided
-    if (argc < 3) {
-        std::cout << "Usage: ./recreate <input.ghep.root> <output.root>" << std::endl;
+    if (argc != 4) {
+        std::cout << "Usage: ./recreate <input.ghep.root> <output.root> <reference gsimple.root>" << std::endl;
         return 1;
     }
 
@@ -34,6 +36,7 @@ int main(int argc, char** argv) {
     gSystem -> Load("libGFwGHEP");
     gSystem -> Load("libGFwInt");
     gSystem -> Load("libGFwNtp");
+    gSystem -> Load("libGTlFlx");
 
     genie::NtpMCEventRecord::Class();
     genie::RunOpt::Instance() -> SetTuneName("G18_10a_02_11a");
@@ -41,6 +44,7 @@ int main(int argc, char** argv) {
 
     char* input = argv[1];
     char* output = argv[2];
+    const char* fluxPath = argv[3];
 
     //Input ghep.root file
     TFile *infile = TFile::Open(input, "READ");
@@ -66,10 +70,39 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    //Read only the production flag from the original GSimple flux.
+    Bool_t isDump = false;
+    std::unique_ptr<TFile> fluxFile(TFile::Open(fluxPath, "READ"));
+    if (!fluxFile || fluxFile -> IsZombie()) {
+        std::cerr << "Cannot open original flux file: " << fluxPath << std::endl;
+        return 1;
+    }
+    TTree *flux = nullptr;
+    fluxFile -> GetObject("flux", flux);
+    TBranch *dumpBranch = nullptr;
+    if (!flux || flux -> SetBranchAddress("isDump", &isDump, &dumpBranch) < 0 ||
+        !dumpBranch || dumpBranch -> GetEntries() != flux -> GetEntries()) {
+        std::cerr << "Expected one Bool_t isDump/O per flux entry in " << fluxPath << std::endl;
+        return 1;
+    }
+    const Long64_t nFlux = flux -> GetEntries();
+
+    TTree *meta = (TTree*) fluxFile -> Get("meta");
+    TLeaf *protons = meta ? meta -> GetLeaf("protons") : nullptr;
+    if (!protons || meta -> GetEntries() == 0) return 1;
+
+    Long64_t POT = 0.0;
+
+    for (Long64_t i = 0; i < meta -> GetEntries(); i++) {
+        if (meta -> GetEntry(i) <= 0) return 1;
+        POT += static_cast<Long64_t> (protons -> GetValue());
+    }
+    
     //Output root file
     TFile *outfile = TFile::Open(output, "RECREATE");
     if (!outfile || outfile -> IsZombie()) return 1;
     TTree *outtree = new TTree("tree", "Neutrino Interaction Results");
+    TTree *events = new TTree("events", "Number of Proton Collisions");
 
     //----------------------------------------------------------------------------------
     //Extract informations from infile
@@ -127,6 +160,7 @@ int main(int argc, char** argv) {
     outtree -> Branch("prob", &prob, "prob/D");
     outtree -> Branch("ccFrac", &ccFrac, "ccFrac/D");
     outtree -> Branch("fluxEntry", &fluxEntry, "fluxEntry/L");
+    outtree -> Branch("isDump", &isDump, "isDump/O");
     outtree -> Branch("lep_idx", &lep_idx, "lep_idx/I");
     outtree -> Branch("xsec", &xsec, "xsec/D");
 
@@ -178,6 +212,9 @@ int main(int argc, char** argv) {
     outtree -> Branch("vtxz_local", vtxz_local, "vtxz_local[n_part]/D");
     outtree -> Branch("vtxt_local", vtxt_local, "vtxt_local[n_part]/D");
 
+    events -> Branch("pot", &POT, "pot/L");
+    events -> Fill();
+
     //Save data in each branches
     Long64_t entNum = gtree -> GetEntries();
     Long64_t previous = -1;
@@ -187,6 +224,13 @@ int main(int argc, char** argv) {
         infile -> cd();
         if (gtree -> GetEntry(i) <= 0 || !mcrec || !mcrec -> event || !mcrec -> event -> Summary()) {
             std::cerr << "Invalid event at entry " << i << std::endl;
+            return 1;
+        }
+
+        //Skipped neutrinos make fluxEntry different from the GHEP row number.
+        if (fluxEntry < 0 || fluxEntry >= nFlux || dumpBranch -> GetEntry(fluxEntry) <= 0) {
+            std::cerr << "Cannot read isDump for fluxEntry " << fluxEntry
+                      << " at GHEP entry " << i << " from " << fluxPath << std::endl;
             return 1;
         }
 
@@ -237,7 +281,7 @@ int main(int argc, char** argv) {
             vtxx = evRec -> Vertex() -> X(); //m
             vtxy = evRec -> Vertex() -> Y(); //m
             vtxz = evRec -> Vertex() -> Z(); //m
-            vtxt = evRec -> Vertex() -> T(); //s
+            vtxt = evRec -> Vertex() -> T() *1.e9; //ns
         }
         else vtxx = vtxy = vtxz = vtxt = -9999.0;
 
